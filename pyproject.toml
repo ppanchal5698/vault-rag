@@ -1,0 +1,38 @@
+[project]
+name = "vaultrag"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aiohttp==3.11.10",
+    "celery[redis]==5.4.0",
+    "fastapi==0.115.6",
+    "fastembed-gpu>=0.6.0",
+    "flower==2.0.1",
+    "httptools==0.6.4",
+    "httpx==0.27.2",
+    "kombu==5.4.2",
+    "langchain-community==0.3.12",
+    "langchain-core==0.3.28",
+    "langfuse==2.57.4",
+    "langgraph==0.2.56",
+    "nest-asyncio>=1.6.0",
+    "numpy==1.26.4",
+    "onnxruntime-gpu[cuda,cudnn]>=1.23.2,<1.24",
+    "passlib[bcrypt]==1.7.4",
+    "pydantic==2.10.3",
+    "pydantic-settings==2.7.0",
+    "python-dotenv==1.0.1",
+    "python-jose[cryptography]==3.3.0",
+    "python-multipart==0.0.12",
+    "qdrant-client[fastembed]==1.13.3",
+    "redis[hiredis]==5.2.1",
+    "requests==2.32.3",
+    "structlog==24.4.0",
+    "tenacity==9.0.0",
+    "tiktoken>=0.7.0",
+    "typing-extensions==4.12.2",
+    "uvicorn[standard]==0.32.1",
+    "uvloop==0.21.0 ; sys_platform != 'win32'",
+]

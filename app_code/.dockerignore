@@ -1,0 +1,10 @@
+# fix: exclude dev artifacts from Docker build context (Dockerfile.app COPY . .)
+__pycache__/
+*.pyc
+*.pyo
+.env
+.git/
+tests/
+.pytest_cache/
+.venv/
+*.egg-info/

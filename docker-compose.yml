@@ -1,0 +1,384 @@
+# =============================================================================
+# Production Local RAG System — Docker Compose v3.9
+# Multi-agent Late-Interaction RAG with Hybrid Search
+# Sources:
+#   Qdrant: https://qdrant.tech/documentation/guides/installation/
+#   Langfuse: https://langfuse.com/docs/deployment/self-host
+#   ClickHouse: https://clickhouse.com/blog/langfuse-and-clickhouse-a-new-data-stack
+# =============================================================================
+
+networks:
+  rag_net:
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        # Explicit gateway so containers have a default route for internet egress (NAT).
+        # Without this, a custom bridge under WSL2 can leave containers with no route
+        # to external hosts ("[Errno 101] Network is unreachable") while inter-container
+        # traffic still works.
+        - subnet: 172.20.0.0/24
+          gateway: 172.20.0.1
+
+volumes:
+  qdrant_storage:
+  clickhouse_storage:
+  postgres_storage:
+  redis_storage:
+  localstack_storage:
+
+secrets:
+  # Optional HuggingFace token, consumed ONLY during image builds to raise download
+  # rate limits. Sourced from the HF_TOKEN environment variable (also read from .env).
+  # Mounted as a BuildKit secret in the Dockerfiles and never baked into the image.
+  hf_token:
+    environment: HF_TOKEN
+
+services:
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    container_name: rag_qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage:z
+      - ./docker/qdrant_config.yaml:/qdrant/config/production.yaml:ro
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: 6334
+      QDRANT__SERVICE__HTTP_PORT: 6333
+      QDRANT__LOG_LEVEL: INFO
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.10
+        aliases:
+          - qdrant
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: rag_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rag_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-langfuse}
+    volumes:
+      - postgres_storage:/var/lib/postgresql/data
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.11
+        aliases:
+          - postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag_user} -d ${POSTGRES_DB:-langfuse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.1-alpine
+    container_name: rag_clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - clickhouse_storage:/var/lib/clickhouse
+      - ./docker/clickhouse_config.xml:/etc/clickhouse-server/config.d/custom.xml:ro
+      - ./docker/clickhouse_profiles.xml:/etc/clickhouse-server/users.d/profiles.xml:ro
+    environment:
+      CLICKHOUSE_DB: langfuse
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.12
+        aliases:
+          - clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: rag_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD}
+      --maxmemory 2gb
+      --maxmemory-policy allkeys-lru
+      --save ""
+    volumes:
+      - redis_storage:/data
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.13
+        aliases:
+          - redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: rag_localstack
+    restart: unless-stopped
+    environment:
+      SERVICES: s3
+      DEBUG: "0"
+      PERSISTENCE: "1"
+    ports:
+      - "4566:4566"
+    volumes:
+      - localstack_storage:/var/lib/localstack
+      - ./docker/localstack_init.sh:/etc/localstack/init/ready.d/init-s3.sh:ro
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.16
+        aliases:
+          - localstack
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3 ls s3://langfuse || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  langfuse:
+    image: langfuse/langfuse:3
+    container_name: rag_langfuse
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rag_user}:${POSTGRES_PASSWORD_URLENCODED:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB:-langfuse}
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      SALT: ${LANGFUSE_SALT}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY}
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://localstack:4566
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: test
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: test
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_LOG_LEVEL: info
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-ch_user}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DB: langfuse
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_AUTH: ${REDIS_PASSWORD}
+      TELEMETRY_ENABLED: "false"
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.14
+        aliases:
+          - langfuse
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/public/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  docling:
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.docling
+      secrets:
+        - hf_token
+    container_name: rag_docling
+    restart: unless-stopped
+    gpus: all
+    ports:
+      - "5001:5001"
+    volumes:
+      - ./qdrant_storage/docling_cache:/home/docuser/.cache/docling:z
+    environment:
+      PYTHONUNBUFFERED: "1"
+      DOCLING_DO_OCR: ${DOCLING_DO_OCR:-false}
+      DOCLING_OCR_LANG: ${DOCLING_OCR_LANG:-eng}
+      DOCLING_DEVICE: ${DOCLING_DEVICE:-cuda}
+      # Models are baked into the image at build time; do not reach HuggingFace at runtime.
+      # Set HF_HUB_OFFLINE=0 once container internet egress is restored to allow updates.
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.15
+        aliases:
+          - docling
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  ingestion_worker:
+    build:
+      context: ./app_code
+      dockerfile: ../docker/Dockerfile.app
+      secrets:
+        - hf_token
+    image: local-rag-app:latest
+    container_name: rag_ingestion_worker
+    restart: unless-stopped
+    gpus: all
+    command: >
+      celery -A ingestion.celery_app worker
+      --loglevel=info
+      --concurrency=4
+      --queues=ingestion
+      --prefetch-multiplier=1
+      --max-tasks-per-child=50
+    volumes:
+      - ./app_code:/app:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      docling:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /app
+      # FastEmbed models are baked into the image at /cache/fastembed at build time.
+      FASTEMBED_CACHE_PATH: /cache/fastembed
+      FASTEMBED_USE_GPU: ${FASTEMBED_USE_GPU:-true}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.20
+        aliases:
+          - ingestion_worker
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+  api_server:
+    image: local-rag-app:latest
+    container_name: rag_api_server
+    restart: unless-stopped
+    gpus: all
+    command: >
+      uvicorn api.main:app
+      --host 0.0.0.0
+      --port 8000
+      --workers 2
+      --loop uvloop
+      --http httptools
+      --log-level info
+      --proxy-headers
+      --forwarded-allow-ips "*"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app_code:/app:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /app
+      # FastEmbed models are baked into the image at /cache/fastembed at build time.
+      FASTEMBED_CACHE_PATH: /cache/fastembed
+      FASTEMBED_USE_GPU: ${FASTEMBED_USE_GPU:-true}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.21
+        aliases:
+          - api_server
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  flower:
+    image: local-rag-app:latest
+    container_name: rag_flower
+    restart: unless-stopped
+    command: >
+      celery -A ingestion.celery_app flower
+      --port=5555
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /app
+    volumes:
+      - ./app_code:/app:ro
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.22
+        aliases:
+          - flower
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: rag_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api_server:
+        condition: service_healthy
+    networks:
+      rag_net:
+        ipv4_address: 172.20.0.30
+        aliases:
+          - nginx

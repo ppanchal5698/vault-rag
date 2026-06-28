@@ -1,0 +1,70 @@
+# =============================================================================
+# Docling Document Parsing Service — GPU-accelerated (CUDA)
+# Source: https://github.com/docling-project/docling
+# =============================================================================
+FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu22.04 AS base
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    software-properties-common \
+    && add-apt-repository -y ppa:deadsnakes/ppa \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    python3.12 \
+    python3.12-venv \
+    build-essential \
+    curl \
+    libgomp1 \
+    libgl1 \
+    libglib2.0-0 \
+    poppler-utils \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
+    && ln -sf /usr/bin/python3.12 /usr/bin/python
+
+WORKDIR /app
+
+# CUDA 12.8 PyTorch (sm_120 Blackwell) + Docling (layout/table models use GPU when available)
+RUN python3.12 -m ensurepip --upgrade && \
+    python3.12 -m pip install --no-cache-dir --upgrade pip && \
+    python3.12 -m pip install --no-cache-dir \
+        "torch>=2.7,<2.9" torchvision \
+        --index-url https://download.pytorch.org/whl/cu128 && \
+    python3.12 -m pip install --no-cache-dir \
+        "docling==2.55.1" \
+        "rapidocr<3.8" \
+        "fastapi>=0.115.0" \
+        "uvicorn[standard]>=0.32.0" \
+        "python-multipart>=0.0.12" \
+        "aiofiles>=23.2.1"
+
+COPY docling_server.py .
+
+# Pre-download Docling layout/table models at build time so the service never reaches
+# HuggingFace at runtime (the rag_net bridge cannot reach the internet under WSL2).
+# `docker build` uses the host network, so the download succeeds here.
+# An optional HF_TOKEN is supplied via a BuildKit secret (never baked into the image) to
+# raise HuggingFace download rate limits; anonymous download is used when it is absent.
+ENV DOCLING_ARTIFACTS_PATH=/opt/docling/models
+RUN --mount=type=secret,id=hf_token \
+    mkdir -p /opt/docling/models && \
+    if [ -s /run/secrets/hf_token ]; then export HF_TOKEN="$(cat /run/secrets/hf_token)"; fi && \
+    docling-tools models download -o /opt/docling/models
+
+RUN useradd -m -u 1000 docuser && \
+    mkdir -p /home/docuser/.cache/docling && \
+    chown -R docuser:docuser /app /home/docuser /opt/docling
+
+USER docuser
+
+ENV DOCLING_CACHE_DIR=/home/docuser/.cache/docling
+ENV DOCLING_DEVICE=cuda
+# Use only the locally baked models; never attempt a network fetch at runtime.
+ENV HF_HUB_OFFLINE=1
+
+EXPOSE 5001
+
+CMD ["uvicorn", "docling_server:app", "--host", "0.0.0.0", "--port", "5001", "--workers", "2", "--loop", "uvloop"]

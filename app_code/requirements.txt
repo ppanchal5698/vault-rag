@@ -1,0 +1,69 @@
+# =============================================================================
+# RAG Application Dependencies — pinned for reproducibility
+# Last verified: June 2026
+# =============================================================================
+
+# --- Web Framework & ASGI ---
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+uvloop==0.21.0; sys_platform != 'win32'
+httptools==0.6.4
+python-multipart==0.0.12
+httpx==0.27.2
+
+# --- LangGraph — multi-agent state machine orchestration ---
+# Ref: https://langchain-ai.github.io/langgraph/
+langgraph==0.2.56
+langchain-core==0.3.28
+langchain-community==0.3.12
+
+# --- Qdrant Vector Database Client ---
+# Ref: https://python-client.qdrant.tech/
+qdrant-client==1.13.3
+
+# --- FastEmbed GPU — local embeddings + reranking on CUDA ---
+# Ref: https://github.com/qdrant/fastembed
+# onnxruntime-gpu 1.23.2+ includes sm_120 (Blackwell); pin <1.24 to stay on CUDA 12 wheels
+onnxruntime-gpu[cuda,cudnn]>=1.23.2,<1.24
+fastembed-gpu>=0.6.0
+
+# --- Tokenizer for accurate chunk sizing ---
+tiktoken>=0.7.0
+
+# --- Celery — distributed task queue for async ingestion ---
+celery[redis]==5.4.0
+flower==2.0.1
+kombu==5.4.2
+
+# --- Redis client ---
+redis[hiredis]==5.2.1
+
+# --- Observability — Langfuse SDK ---
+# Ref: https://langfuse.com/docs/sdk/python
+langfuse==2.57.4
+
+# --- Security & Auth ---
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+pydantic==2.10.3
+pydantic-settings==2.7.0
+
+# --- HTTP clients ---
+aiohttp==3.11.10
+requests==2.32.3
+
+# --- Data processing ---
+numpy==1.26.4
+tenacity==9.0.0
+structlog==24.4.0
+
+# --- Type hints & utilities ---
+typing-extensions==4.12.2
+python-dotenv==1.0.1
+
+# --- Async event loop (Celery workers) ---
+nest-asyncio>=1.6.0  # fix: required by _run_async when a loop is already running
+
+# --- Testing ---
+pytest>=8.0.0
+pytest-asyncio>=0.24.0  # fix: async test support for test_hybrid_search.py
